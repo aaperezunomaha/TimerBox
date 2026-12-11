@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Ring Timer" />
+  <meta name="theme-color" content="#0b0d10" />
+  <title>Ring Timer</title>
+
+  <script>
+    // Dynamically attach inline PWA Manifest & App Icon so everything lives in 1 file
+    (function () {
+      const svgIcon = `<svg xmlns="http://w3.org" viewBox="0 0 512 512">
+        <rect width="512" height="512" rx="112" fill="#0d9f4f"/>
+        <circle cx="256" cy="268" r="148" fill="none" stroke="#ffffff" stroke-width="28"/>
+        <path d="M256 176v96l64 38" fill="none" stroke="#ffffff" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="212" y="72" width="88" height="28" rx="14" fill="#ffffff"/>
+      </svg>`;
+      const iconUrl = "data:image/svg+xml;base64," + btoa(svgIcon);
+
+      const appleIcon = document.createElement("link");
+      appleIcon.rel = "apple-touch-icon";
+      appleIcon.href = iconUrl;
+      document.head.appendChild(appleIcon);
+
+      const manifest = {
+        name: "Ring Timer",
+        short_name: "Ring Timer",
+        start_url: ".",
+        display: "standalone",
+        background_color: "#0b0d10",
+        theme_color: "#0b0d10",
+        orientation: "portrait",
+        icons: [{ src: iconUrl, sizes: "512x512", type: "image/svg+xml" }]
+      };
+      const manifestBlob = new Blob([JSON.stringify(manifest)], { type: "application/json" });
+      const manifestLink = document.createElement("link");
+      manifestLink.rel = "manifest";
+      manifestLink.href = URL.createObjectURL(manifestBlob);
+      document.head.appendChild(manifestLink);
+    })();
+  </script>
+
+  <style>
+    :root {
+      --bg-idle: #0b0d10;
+      --bg-warmup: #b45309;
+      --bg-work: #047857;
+      --bg-rest: #b91c1c;
+      --bg-cooldown: #1d4ed8;
+      --bg-done: #1f2937;
+      --surface: rgba(0, 0, 0, 0.35);
+      --border: rgba(255, 255, 255, 0.18);
+      --text: #ffffff;
+      --muted: rgba(255, 255, 255, 0.78);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg-idle);
+      color: var(--text);
+      transition: background-color 0.25s ease;
+    }
+
+    body.phase-idle { background-color: var(--bg-idle); }
+    body.phase-warmup { background-color: var(--bg-warmup); }
+    body.phase-work { background-color: var(--bg-work); }
+    body.phase-rest { background-color: var(--bg-rest); }
+    body.phase-cooldown { background-color: var(--bg-cooldown); }
+    body.phase-done { background-color: var(--bg-done); }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      height: 100dvh;
+      padding: calc(env(safe-area-inset-top, 16px) + 12px) 20px calc(env(safe-area-inset-bottom, 20px) + 16px);
+    }
+
+    /* Top Bar */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .round-badge {
+      font-size: clamp(1.15rem, 4.5vw, 1.5rem);
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 10px 16px;
+      border-radius: 14px;
+    }
+
+    .top-actions {
+      display: flex;
+      gap: 10px;
+    }
+
+    .icon-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 14px;
+      height: 46px;
+      padding: 0 14px;
+      font-size: 1rem;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .icon-btn:active {
+      transform: scale(0.96);
+    }
+
+    /* Center Massive Display */
+    .center-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      min-height: 0;
+    }
+
+    .phase-label {
+      font-size: clamp(2rem, 8.5vw, 3.6rem);
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      line-height: 1.05;
+      margin-bottom: 6px;
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+    }
+
+    .time-display {
+      font-size: clamp(6.4rem, 29vw, 15rem);
+      font-weight: 900;
+      line-height: 0.95;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 4px 20px rgba(0, 0, 0, 0.28);
+      margin: 4px 0;
+    }
+
+    .next-up {
+      font-size: clamp(1rem, 4vw, 1.3rem);
+      font-weight: 700;
+      color: var(--muted);
+      margin-top: 10px;
+      letter-spacing: 0.03em;
+    }
+
+    /* Bottom Controls */
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 2fr;
+      gap: 12px;
+      width: 100%;
+      max-width: 540px;
+      margin: 0 auto;
+    }
+
+    .btn {
+      border: none;
+      border-radius: 20px;
+      height: 72px;
+      font-size: 1.35rem;
+      font-weight: 900;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.1s ease, opacity 0.15s ease;
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .btn-primary {
+      background: #ffffff;
+      color: #0b0d10;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+
+    /* Settings Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.78);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      z-index: 50;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-sheet {
+      background: #14181f;
+      border-top: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 24px 24px 0 0;
+      width: 100%;
+      max-width: 560px;
+      max-height: 90dvh;
+      overflow-y: auto;
+      padding: 20px 20px calc(env(safe-area-inset-bottom, 20px) + 20px);
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    .modal-header h2 {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 800;
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #1d232d;
+      padding: 12px 14px;
+      border-radius: 14px;
+      margin-bottom: 10px;
+    }
+
+    .setting-info {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .setting-title {
+      font-weight: 700;
+      font-size: 1rem;
+    }
+
+    .setting-sub {
+      font-size: 0.8rem;
+      color: rgba(255, 255, 255, 0.6);
+      margin-top: 2px;
+    }
+
+    .time-inputs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .num-input {
+      width: 62px;
+      height: 42px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: #0f1318;
+      color: #ffffff;
+      font-size: 1.1rem;
+      font-weight: 700;
+      text-align: center;
+      user-select: text;
+    }
+
+    .unit-label {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: rgba(255, 255, 255, 0.65);
+    }
+
+    .modal-footer {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    .modal-footer .btn {
+      height: 54px;
+      font-size: 1rem;
+      border-radius: 14px;
+    }
+  </style>
+</head>
+<body class="phase-idle">
+  <div class="app">
+    <div class="top-bar">
+      <div class="round-badge" id="roundBadge">ROUND 1 / 12</div>
+      <div class="top-actions">
+        <button class="icon-btn" id="testBellBtn" type="button" aria-label="Test Bell">🔔 Bell</button>
+        <button class="icon-btn" id="openSettingsBtn" type="button" aria-label="Settings">⚙️ Setup</button>
+      </div>
+    </div>
+
+    <div class="center-stage">
+      <div class="phase-label" id="phaseLabel">READY</div>
+      <div class="time-display" id="timeDisplay">03:00</div>
+      <div class="next-up" id="nextUpLabel">12 Rounds • 3:00 Work / 0:15 Rest</div>
+    </div>
+
+    <div class="controls">
+      <button class="btn btn-secondary" id="resetBtn" type="button">Reset</button>
+      <button class="btn btn-primary" id="startPauseBtn" type="button">Start</button>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>Timer Setup</h2>
+        <button class="icon-btn" id="closeSettingsBtn" type="button">✕</button>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-title">Rounds</span>
+          <span class="setting-sub">Total boxing rounds (Default: 12)</span>
+        </div>
+        <div class="time-inputs">
+          <input class="num-input" id="cfgRounds" type="number" inputmode="numeric" min="1" max="99" />
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-title">Round Duration</span>
+          <span class="setting-sub">Green screen active time (Default: 3m 0s)</span>
+        </div>
+        <div class="time-inputs">
+          <input class="num-input" id="cfgWorkMin" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">m</span>
+          <input class="num-input" id="cfgWorkSec" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">s</span>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-title">Rest Between Rounds</span>
+          <span class="setting-sub">Red screen recovery time (Default: 0m 15s)</span>
+        </div>
+        <div class="time-inputs">
+          <input class="num-input" id="cfgRestMin" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">m</span>
+          <input class="num-input" id="cfgRestSec" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">s</span>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-title">Warm-Up (Optional)</span>
+          <span class="setting-sub">Set 0m 0s to skip</span>
+        </div>
+        <div class="time-inputs">
+          <input class="num-input" id="cfgWarmMin" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">m</span>
+          <input class="num-input" id="cfgWarmSec" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">s</span>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-title">Cooldown (Optional)</span>
+          <span class="setting-sub">Set 0m 0s to skip</span>
+        </div>
+        <div class="time-inputs">
+          <input class="num-input" id="cfgCoolMin" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">m</span>
+          <input class="num-input" id="cfgCoolSec" type="number" inputmode="numeric" min="0" max="59" />
+          <span class="unit-label">s</span>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="restoreDefaultsBtn" type="button">Defaults</button>
+        <button class="btn btn-primary" id="saveSettingsBtn" type="button">Save & Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const STORAGE_KEY = "boxing_timer_config_v1";
+      const DEFAULTS = {
+        rounds: 12,
+        workSec: 180,     // 3:00
+        restSec: 15,      // 0:15
+        warmupSec: 0,     // 0:00
+        cooldownSec: 0    // 0:00
+      };
+
+      let config = loadConfig();
+      let timeline = [];
+      let stepIndex = 0;
+      let isRunning = false;
+      let stepEndTime = 0;
+      let remainingMs = 0;
+      let tickInterval = null;
+      let wakeLock = null;
+
+      // Web Audio API Synthesizer (Mixes over Spotify/Apple Music without pausing it)
+      let audioCtx = null;
+      let keepAliveTimer = null;
+
+      function ensureAudio() {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        if (!audioCtx) {
+          audioCtx = new AudioContext();
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume();
+        }
+        // Subtle 1ms silent pulse every 25s keeps iOS WebAudio unlocked mid-round without touching music playback
+        if (!keepAliveTimer) {
+          keepAliveTimer = setInterval(() => {
+            if (isRunning && audioCtx && audioCtx.state === "running") {
+              const osc = audioCtx.createOscillator();
+              const gain = audioCtx.createGain();
+              gain.gain.value = 0.00001;
+              osc.connect(gain);
+              gain.connect(audioCtx.destination);
+              osc.start();
+              osc.stop(audioCtx.currentTime + 0.01);
+            }
+          }, 25000);
+        }
+      }
+
+      function strikeBell(strikes = 1) {
+        ensureAudio();
+        if (!audioCtx) return;
+
+        for (let s = 0; s < strikes; s++) {
+          const startAt = audioCtx.currentTime + s * 0.38;
+          // Realistic metallic boxing bell partials (fundamental + inharmonic overtones)
+          const freqs = [820, 1235, 1690, 2410, 3180];
+          const gains = [0.65, 0.35, 0.25, 0.15, 0.08];
+          const decays = [2.2, 1.6, 1.1, 0.7, 0.4];
+
+          freqs.forEach((f, idx) => {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = idx === 0 ? "triangle" : "sine";
+            osc.frequency.setValueAtTime(f, startAt);
+
+            gain.gain.setValueAtTime(0.0001, startAt);
+            gain.gain.linearRampToValueAtTime(gains[idx], startAt + 0.008);
+            gain.gain.exponentialRampToValueAtTime(0.0001, startAt + decays[idx]);
+
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start(startAt);
+            osc.stop(startAt + decays[idx] + 0.05);
+          });
+        }
+      }
+
+      function playTenSecondClapper() {
+        ensureAudio();
+        if (!audioCtx) return;
+        // 3 sharp wooden clapper knocks at 10 seconds remaining
+        for (let i = 0; i < 3; i++) {
+          const t = audioCtx.currentTime + i * 0.14;
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "square";
+          osc.frequency.setValueAtTime(420, t);
+          osc.frequency.exponentialRampToValueAtTime(140, t + 0.05);
+          gain.gain.setValueAtTime(0.35, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(t);
+          osc.stop(t + 0.07);
+        }
+      }
+
+      // Screen Wake Lock so iPhone screen never dims during rounds
+      async function requestWakeLock() {
+        try {
+          if ("wakeLock" in navigator && !wakeLock) {
+            wakeLock = await navigator.wakeLock.request("screen");
+            wakeLock.addEventListener("release", () => { wakeLock = null; });
+          }
+        } catch (e) {}
+      }
+
+      function releaseWakeLock() {
+        if (wakeLock) {
+          wakeLock.release().catch(() => {});
+          wakeLock = null;
+        }
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && isRunning) {
+          requestWakeLock();
+          tick();
+        }
+      });
+
+      function loadConfig() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+          if (saved && typeof saved === "object") {
+            return {
+              rounds: Math.max(1, Number(saved.rounds) || DEFAULTS.rounds),
+              workSec: Math.max(1, Number(saved.workSec) || DEFAULTS.workSec),
+              restSec: Math.max(0, Number(saved.restSec) ?? DEFAULTS.restSec),
+              warmupSec: Math.max(0, Number(saved.warmupSec) ?? DEFAULTS.warmupSec),
+              cooldownSec: Math.max(0, Number(saved.cooldownSec) ?? DEFAULTS.cooldownSec)
+            };
+          }
+        } catch (e) {}
+        return { ...DEFAULTS };
+      }
+
+      function saveConfig() {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+      }
+
+      function buildTimeline() {
+        const steps = [];
+        if (config.warmupSec > 0) {
+          steps.push({
+            type: "warmup",
+            label: "WARM UP",
+            roundNum: 0,
+            durationSec: config.warmupSec,
+            clapperPlayed: false
+          });
+        }
+        for (let r = 1; r <= config.rounds; r++) {
+          steps.push({
+            type: "work",
+            label: `ROUND ${r}`,
+            roundNum: r,
+            durationSec: config.workSec,
+            clapperPlayed: false
+          });
+          if (r < config.rounds && config.restSec > 0) {
+            steps.push({
+              type: "rest",
+              label: "REST",
+              roundNum: r,
+              durationSec: config.restSec,
+              clapperPlayed: false
+            });
+          }
+        }
+        if (config.cooldownSec > 0) {
+          steps.push({
+            type: "cooldown",
+            label: "COOLDOWN",
+            roundNum: config.rounds,
+            durationSec: config.cooldownSec,
+            clapperPlayed: false
+          });
+        }
+        return steps;
+      }
+
+      function formatTime(totalSec) {
+        const safe = Math.max(0, Math.ceil(totalSec));
+        const m = Math.floor(safe / 60);
+        const s = safe % 60;
+        return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      }
+
+      const roundBadge = document.getElementById("roundBadge");
+      const phaseLabel = document.getElementById("phaseLabel");
+      const timeDisplay = document.getElementById("timeDisplay");
+      const nextUpLabel = document.getElementById("nextUpLabel");
+      const startPauseBtn = document.getElementById("startPauseBtn");
+      const resetBtn = document.getElementById("resetBtn");
+
+      function updateUI(secRemaining, idleState = false, finishedState = false) {
+        if (finishedState) {
+          document.body.className = "phase-done";
+          roundBadge.textContent = `DONE • ${config.rounds} ROUNDS`;
+          phaseLabel.textContent = "WORKOUT COMPLETE";
+          timeDisplay.textContent = "00:00";
+          nextUpLabel.textContent = "Tap Reset to go again";
+          startPauseBtn.textContent = "Restart";
+          return;
+        }
+
+        const current = timeline[stepIndex];
+        const next = timeline[stepIndex + 1];
+
+        if (idleState) {
+          document.body.className = "phase-idle";
+          roundBadge.textContent = `ROUND 1 / ${config.rounds}`;
+          phaseLabel.textContent = "READY";
+          timeDisplay.textContent = formatTime(current.durationSec);
+          nextUpLabel.textContent = `${config.rounds} Rounds • ${formatTime(config.workSec)} Work / ${formatTime(config.restSec)} Rest`;
+          startPauseBtn.textContent = "Start";
+          return;
+        }
+
+        document.body.className = `phase-${current.type}`;
+        if (current.type === "warmup") {
+          roundBadge.textContent = `WARM UP • ${config.rounds} RDS`;
+        } else if (current.type === "cooldown") {
+          roundBadge.textContent = `COOLDOWN • ${config.rounds} RDS`;
+        } else {
+          roundBadge.textContent = `ROUND ${current.roundNum} / ${config.rounds}`;
+        }
+
+        phaseLabel.textContent = isRunning ? current.label : `${current.label} (PAUSED)`;
+        timeDisplay.textContent = formatTime(secRemaining);
+        nextUpLabel.textContent = next
+          ? `Next: ${next.label} (${formatTime(next.durationSec)})`
+          : "Final Stage";
+        startPauseBtn.textContent = isRunning ? "Pause" : "Resume";
+      }
+
+      function resetTimer() {
+        isRunning = false;
+        clearInterval(tickInterval);
+        tickInterval = null;
+        releaseWakeLock();
+        timeline = buildTimeline();
+        stepIndex = 0;
+        remainingMs = timeline[0].durationSec * 1000;
+        updateUI(timeline[0].durationSec, true, false);
+      }
+
+      function startTimer() {
+        ensureAudio();
+        requestWakeLock();
+
+        // If workout had finished, restart cleanly
+        if (stepIndex >= timeline.length) {
+          timeline = buildTimeline();
+          stepIndex = 0;
+          remainingMs = timeline[0].durationSec * 1000;
+        }
+
+        const isFreshStart =
+          stepIndex === 0 &&
+          Math.abs(remainingMs - timeline[0].durationSec * 1000) < 50;
+
+        isRunning = true;
+        stepEndTime = Date.now() + remainingMs;
+
+        if (isFreshStart) {
+          // Single bell at the start of the first round/warmup
+          strikeBell(1);
+        }
+
+        tick();
+        clearInterval(tickInterval);
+        tickInterval = setInterval(tick, 100);
+      }
+
+      function pauseTimer() {
+        isRunning = false;
+        remainingMs = Math.max(0, stepEndTime - Date.now());
+        clearInterval(tickInterval);
+        tickInterval = null;
+        releaseWakeLock();
+        updateUI(remainingMs / 1000, false, false);
+      }
+
+      function tick() {
+        if (!isRunning) return;
+        const now = Date.now();
+        remainingMs = stepEndTime - now;
+
+        const current = timeline[stepIndex];
+
+        // 10-second warning clapper on active rounds >= 20s
+        if (
+          current &&
+          current.type === "work" &&
+          current.durationSec >= 20 &&
+          !current.clapperPlayed &&
+          remainingMs <= 10000 &&
+          remainingMs > 9000
+        ) {
+          current.clapperPlayed = true;
+          playTenSecondClapper();
+        }
+
+        if (remainingMs <= 0) {
+          const overflowMs = Math.abs(remainingMs);
+          stepIndex++;
+
+          if (stepIndex >= timeline.length) {
+            // Triple bell for end of entire workout
+            strikeBell(3);
+            isRunning = false;
+            clearInterval(tickInterval);
+            tickInterval = null;
+            releaseWakeLock();
+            updateUI(0, false, true);
+            return;
+          }
+
+          // Bell at transition (end of round -> start of rest, or end of rest -> start of round)
+          strikeBell(1);
+          const nextStep = timeline[stepIndex];
+          remainingMs = Math.max(0, nextStep.durationSec * 1000 - overflowMs);
+          stepEndTime = now + remainingMs;
+        }
+
+        updateUI(remainingMs / 1000, false, false);
+      }
+
+      startPauseBtn.addEventListener("click", () => {
+        if (isRunning) {
+          pauseTimer();
+        } else {
+          startTimer();
+        }
+      });
+
+      resetBtn.addEventListener("click", () => {
+        resetTimer();
+      });
+
+      document.getElementById("testBellBtn").addEventListener("click", () => {
+        strikeBell(1);
+      });
+
+      // Settings Modal Logic
+      const settingsModal = document.getElementById("settingsModal");
+
+      function populateInputs(cfg) {
+        document.getElementById("cfgRounds").value = cfg.rounds;
+        document.getElementById("cfgWorkMin").value = Math.floor(cfg.workSec / 60);
+        document.getElementById("cfgWorkSec").value = cfg.workSec % 60;
+        document.getElementById("cfgRestMin").value = Math.floor(cfg.restSec / 60);
+        document.getElementById("cfgRestSec").value = cfg.restSec % 60;
+        document.getElementById("cfgWarmMin").value = Math.floor(cfg.warmupSec / 60);
+        document.getElementById("cfgWarmSec").value = cfg.warmupSec % 60;
+        document.getElementById("cfgCoolMin").value = Math.floor(cfg.cooldownSec / 60);
+        document.getElementById("cfgCoolSec").value = cfg.cooldownSec % 60;
+      }
+
+      document.getElementById("openSettingsBtn").addEventListener("click", () => {
+        if (isRunning) pauseTimer();
+        populateInputs(config);
+        settingsModal.classList.add("open");
+      });
+
+      document.getElementById("closeSettingsBtn").addEventListener("click", () => {
+        settingsModal.classList.remove("open");
+      });
+
+      document.getElementById("restoreDefaultsBtn").addEventListener("click", () => {
+        populateInputs(DEFAULTS);
+      });
+
+      document.getElementById("saveSettingsBtn").addEventListener("click", () => {
+        const rounds = Math.max(1, Math.min(99, parseInt(document.getElementById("cfgRounds").value, 10) || 12));
+        const workSec = Math.max(1,
+          (parseInt(document.getElementById("cfgWorkMin").value, 10) || 0) * 60 +
+          (parseInt(document.getElementById("cfgWorkSec").value, 10) || 0)
+        );
+        const restSec = Math.max(0,
+          (parseInt(document.getElementById("cfgRestMin").value, 10) || 0) * 60 +
+          (parseInt(document.getElementById("cfgRestSec").value, 10) || 0)
+        );
+        const warmupSec = Math.max(0,
+          (parseInt(document.getElementById("cfgWarmMin").value, 10) || 0) * 60 +
+          (parseInt(document.getElementById("cfgWarmSec").value, 10) || 0)
+        );
+        const cooldownSec = Math.max(0,
+          (parseInt(document.getElementById("cfgCoolMin").value, 10) || 0) * 60 +
+          (parseInt(document.getElementById("cfgCoolSec").value, 10) || 0)
+        );
+
+        config = { rounds, workSec, restSec, warmupSec, cooldownSec };
+        saveConfig();
+        settingsModal.classList.remove("open");
+        resetTimer();
+      });
+
+      // Boot
+      resetTimer();
+    })();
+  </script>
+</body>
+</html>
