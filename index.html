@@ -10,7 +10,6 @@
   <title>Ring Timer</title>
 
   <script>
-    // Dynamically attach inline PWA Manifest & App Icon so everything lives in 1 file
     (function () {
       const svgIcon = `<svg xmlns="http://w3.org" viewBox="0 0 512 512">
         <rect width="512" height="512" rx="112" fill="#0d9f4f"/>
@@ -90,28 +89,28 @@
       padding: calc(env(safe-area-inset-top, 16px) + 12px) 20px calc(env(safe-area-inset-bottom, 20px) + 16px);
     }
 
-    /* Top Bar */
     .top-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
     }
 
     .round-badge {
-      font-size: clamp(1.15rem, 4.5vw, 1.5rem);
+      font-size: clamp(1.05rem, 4.2vw, 1.4rem);
       font-weight: 800;
       letter-spacing: 0.04em;
       text-transform: uppercase;
       background: var(--surface);
       border: 1px solid var(--border);
-      padding: 10px 16px;
+      padding: 10px 14px;
       border-radius: 14px;
+      white-space: nowrap;
     }
 
     .top-actions {
       display: flex;
-      gap: 10px;
+      gap: 6px;
     }
 
     .icon-btn {
@@ -119,14 +118,14 @@
       border: 1px solid var(--border);
       color: var(--text);
       border-radius: 14px;
-      height: 46px;
-      padding: 0 14px;
-      font-size: 1rem;
+      height: 44px;
+      padding: 0 11px;
+      font-size: 0.92rem;
       font-weight: 700;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 4px;
       cursor: pointer;
     }
 
@@ -134,7 +133,6 @@
       transform: scale(0.96);
     }
 
-    /* Center Massive Display */
     .center-stage {
       flex: 1;
       display: flex;
@@ -173,7 +171,6 @@
       letter-spacing: 0.03em;
     }
 
-    /* Bottom Controls */
     .controls {
       display: grid;
       grid-template-columns: 1fr 2fr;
@@ -214,7 +211,6 @@
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
     }
 
-    /* Settings Modal */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -325,7 +321,8 @@
     <div class="top-bar">
       <div class="round-badge" id="roundBadge">ROUND 1 / 12</div>
       <div class="top-actions">
-        <button class="icon-btn" id="testBellBtn" type="button" aria-label="Test Bell">🔔 Bell</button>
+        <button class="icon-btn" id="testStartBellBtn" type="button" aria-label="Test Start Bell">🔔 1</button>
+        <button class="icon-btn" id="testEndBellBtn" type="button" aria-label="Test End Bell">🔔 2</button>
         <button class="icon-btn" id="openSettingsBtn" type="button" aria-label="Settings">⚙️ Setup</button>
       </div>
     </div>
@@ -424,10 +421,10 @@
       const STORAGE_KEY = "boxing_timer_config_v1";
       const DEFAULTS = {
         rounds: 12,
-        workSec: 180,     // 3:00
-        restSec: 15,      // 0:15
-        warmupSec: 0,     // 0:00
-        cooldownSec: 0    // 0:00
+        workSec: 180,
+        restSec: 15,
+        warmupSec: 0,
+        cooldownSec: 0
       };
 
       let config = loadConfig();
@@ -439,20 +436,74 @@
       let tickInterval = null;
       let wakeLock = null;
 
-      // Web Audio API Synthesizer (Mixes over Spotify/Apple Music without pausing it)
+      // ============================================================
+      // WEB AUDIO BUFFER LOADER FOR boxing1.wav & boxing2.wav
+      // Mixes real .WAV files directly over Spotify/Apple Music
+      // without pausing background music on iOS!
+      // ============================================================
       let audioCtx = null;
       let keepAliveTimer = null;
+      const rawWavBytes = { start: null, end: null };
+      const decodedBuffers = { start: null, end: null };
 
-      function ensureAudio() {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContext) return;
+      function getAudioContext() {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
         if (!audioCtx) {
-          audioCtx = new AudioContext();
+          audioCtx = new AC();
         }
-        if (audioCtx.state === "suspended") {
-          audioCtx.resume();
+        return audioCtx;
+      }
+
+      // Fetch both .wav files immediately on page load
+      async function preloadWavFiles() {
+        try {
+          const [res1, res2] = await Promise.all([
+            fetch("./boxing1.wav"),
+            fetch("./boxing2.wav")
+          ]);
+          if (res1.ok) rawWavBytes.start = await res1.arrayBuffer();
+          if (res2.ok) rawWavBytes.end = await res2.arrayBuffer();
+          await decodeWavBuffers();
+        } catch (e) {}
+      }
+
+      async function decodeWavBuffers() {
+        const ctx = getAudioContext();
+        if (!ctx) return;
+        try {
+          if (rawWavBytes.start && !decodedBuffers.start) {
+            decodedBuffers.start = await ctx.decodeAudioData(rawWavBytes.start.slice(0));
+          }
+          if (rawWavBytes.end && !decodedBuffers.end) {
+            decodedBuffers.end = await ctx.decodeAudioData(rawWavBytes.end.slice(0));
+          }
+        } catch (e) {}
+      }
+
+      async function unlockAudio() {
+        const ctx = getAudioContext();
+        if (!ctx) return null;
+
+        if (ctx.state === "suspended" || ctx.state === "interrupted") {
+          try {
+            await ctx.resume();
+          } catch (e) {}
         }
-        // Subtle 1ms silent pulse every 25s keeps iOS WebAudio unlocked mid-round without touching music playback
+
+        // Prime iOS Safari audio engine inside user gesture
+        try {
+          const buffer = ctx.createBuffer(1, 1, 22050);
+          const source = ctx.createBufferSource();
+          source.buffer = buffer;
+          source.connect(ctx.destination);
+          source.start(0);
+        } catch (e) {}
+
+        if (!decodedBuffers.start || !decodedBuffers.end) {
+          await decodeWavBuffers();
+        }
+
         if (!keepAliveTimer) {
           keepAliveTimer = setInterval(() => {
             if (isRunning && audioCtx && audioCtx.state === "running") {
@@ -464,60 +515,74 @@
               osc.start();
               osc.stop(audioCtx.currentTime + 0.01);
             }
-          }, 25000);
+          }, 20000);
         }
+
+        return ctx;
       }
 
-      function strikeBell(strikes = 1) {
-        ensureAudio();
-        if (!audioCtx) return;
+      ["touchstart", "touchend", "pointerdown", "click"].forEach((evt) => {
+        document.addEventListener(evt, () => { unlockAudio(); }, { passive: true });
+      });
 
-        for (let s = 0; s < strikes; s++) {
-          const startAt = audioCtx.currentTime + s * 0.38;
-          // Realistic metallic boxing bell partials (fundamental + inharmonic overtones)
-          const freqs = [820, 1235, 1690, 2410, 3180];
-          const gains = [0.65, 0.35, 0.25, 0.15, 0.08];
-          const decays = [2.2, 1.6, 1.1, 0.7, 0.4];
-
-          freqs.forEach((f, idx) => {
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
-            osc.type = idx === 0 ? "triangle" : "sine";
-            osc.frequency.setValueAtTime(f, startAt);
-
-            gain.gain.setValueAtTime(0.0001, startAt);
-            gain.gain.linearRampToValueAtTime(gains[idx], startAt + 0.008);
-            gain.gain.exponentialRampToValueAtTime(0.0001, startAt + decays[idx]);
-
-            osc.connect(gain);
-            gain.connect(audioCtx.destination);
-            osc.start(startAt);
-            osc.stop(startAt + decays[idx] + 0.05);
-          });
+      // Play boxing1.wav (type === "start") or boxing2.wav (type === "end")
+      async function playBell(type = "start") {
+        if (navigator.vibrate) {
+          navigator.vibrate(type === "end" ? [250, 120, 250, 120, 400] : [300]);
         }
-      }
 
-      function playTenSecondClapper() {
-        ensureAudio();
-        if (!audioCtx) return;
-        // 3 sharp wooden clapper knocks at 10 seconds remaining
-        for (let i = 0; i < 3; i++) {
-          const t = audioCtx.currentTime + i * 0.14;
-          const osc = audioCtx.createOscillator();
-          const gain = audioCtx.createGain();
-          osc.type = "square";
-          osc.frequency.setValueAtTime(420, t);
-          osc.frequency.exponentialRampToValueAtTime(140, t + 0.05);
-          gain.gain.setValueAtTime(0.35, t);
-          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+        const ctx = await unlockAudio();
+        if (!ctx) return;
+
+        const audioBuffer = type === "end" ? decodedBuffers.end : decodedBuffers.start;
+
+        if (audioBuffer) {
+          const source = ctx.createBufferSource();
+          const gainNode = ctx.createGain();
+          gainNode.gain.value = 1.25; // Slight boost so bell cuts cleanly over music
+          source.buffer = audioBuffer;
+          source.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          source.start(0);
+        } else {
+          // Emergency fallback tone if .wav file is still downloading
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(type === "end" ? 660 : 880, ctx.currentTime);
+          gain.gain.setValueAtTime(0.8, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1.2);
           osc.connect(gain);
-          gain.connect(audioCtx.destination);
-          osc.start(t);
-          osc.stop(t + 0.07);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 1.25);
         }
       }
 
-      // Screen Wake Lock so iPhone screen never dims during rounds
+      async function playTenSecondClapper() {
+        if (navigator.vibrate) {
+          navigator.vibrate([80, 60, 80, 60, 80]);
+        }
+        const ctx = await unlockAudio();
+        if (!ctx) return;
+
+        const now = ctx.currentTime + 0.01;
+        for (let i = 0; i < 3; i++) {
+          const t = now + i * 0.14;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "square";
+          osc.frequency.setValueAtTime(520, t);
+          osc.frequency.exponentialRampToValueAtTime(160, t + 0.05);
+          gain.gain.setValueAtTime(0.55, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.075);
+        }
+      }
+
       async function requestWakeLock() {
         try {
           if ("wakeLock" in navigator && !wakeLock) {
@@ -536,6 +601,7 @@
 
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible" && isRunning) {
+          unlockAudio();
           requestWakeLock();
           tick();
         }
@@ -669,10 +735,9 @@
       }
 
       function startTimer() {
-        ensureAudio();
+        unlockAudio();
         requestWakeLock();
 
-        // If workout had finished, restart cleanly
         if (stepIndex >= timeline.length) {
           timeline = buildTimeline();
           stepIndex = 0;
@@ -687,8 +752,8 @@
         stepEndTime = Date.now() + remainingMs;
 
         if (isFreshStart) {
-          // Single bell at the start of the first round/warmup
-          strikeBell(1);
+          // boxing1.wav at the beginning of Round 1 / Warm-up
+          playBell("start");
         }
 
         tick();
@@ -712,7 +777,6 @@
 
         const current = timeline[stepIndex];
 
-        // 10-second warning clapper on active rounds >= 20s
         if (
           current &&
           current.type === "work" &&
@@ -727,11 +791,12 @@
 
         if (remainingMs <= 0) {
           const overflowMs = Math.abs(remainingMs);
+          const finishedStep = timeline[stepIndex];
           stepIndex++;
 
           if (stepIndex >= timeline.length) {
-            // Triple bell for end of entire workout
-            strikeBell(3);
+            // boxing2.wav at the end of the final round
+            playBell("end");
             isRunning = false;
             clearInterval(tickInterval);
             tickInterval = null;
@@ -740,9 +805,17 @@
             return;
           }
 
-          // Bell at transition (end of round -> start of rest, or end of rest -> start of round)
-          strikeBell(1);
           const nextStep = timeline[stepIndex];
+
+          // boxing2.wav when an active round ends; boxing1.wav when a new active round begins
+          if (finishedStep.type === "work") {
+            playBell("end");
+          } else if (nextStep.type === "work") {
+            playBell("start");
+          } else {
+            playBell("end");
+          }
+
           remainingMs = Math.max(0, nextStep.durationSec * 1000 - overflowMs);
           stepEndTime = now + remainingMs;
         }
@@ -762,11 +835,14 @@
         resetTimer();
       });
 
-      document.getElementById("testBellBtn").addEventListener("click", () => {
-        strikeBell(1);
+      document.getElementById("testStartBellBtn").addEventListener("click", () => {
+        playBell("start");
       });
 
-      // Settings Modal Logic
+      document.getElementById("testEndBellBtn").addEventListener("click", () => {
+        playBell("end");
+      });
+
       const settingsModal = document.getElementById("settingsModal");
 
       function populateInputs(cfg) {
@@ -821,6 +897,7 @@
       });
 
       // Boot
+      preloadWavFiles();
       resetTimer();
     })();
   </script>
